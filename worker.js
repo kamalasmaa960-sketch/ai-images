@@ -58,6 +58,9 @@ const PAGE = `<!doctype html>
     font-weight:700; color:#fff; background:linear-gradient(135deg,var(--accent),var(--accent2)); cursor:pointer}
   .go:disabled{opacity:.55; cursor:default}
   .hint{color:var(--muted); font-size:11.5px; margin-top:8px; text-align:center}
+  .tips{margin-top:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel); padding:10px 14px; font-size:13px}
+  .tips summary{cursor:pointer; font-weight:600; color:var(--accent)}
+  .tips ul{margin:10px 0 4px; padding-inline-start:18px; line-height:2; color:var(--muted)}
   .result{margin-top:18px}
   .stage{display:none; background:var(--panel); border:1px solid var(--line); border-radius:16px;
     box-shadow:var(--shadow); padding:14px}
@@ -115,6 +118,13 @@ const PAGE = `<!doctype html>
   <div class="composer">
     <textarea id="prompt" maxlength="900" placeholder="مثال: قطة صغيرة قاعدة على كرسي خشبي، إضاءة ناعمة، أسلوب رسم رقمي"></textarea>
     <div class="row">
+      <select id="style" aria-label="النمط">
+        <option value="" selected>بدون نمط</option>
+        <option value="photo">واقعي (صورة فوتوغرافية)</option>
+        <option value="cartoon">كرتون</option>
+        <option value="digital">رسم رقمي</option>
+        <option value="logo">لوجو</option>
+      </select>
       <select id="steps" aria-label="الجودة">
         <option value="4" selected>جودة عالية (الافتراضي)</option>
         <option value="2">أسرع (جودة أقل شوية)</option>
@@ -124,6 +134,16 @@ const PAGE = `<!doctype html>
     </div>
   </div>
   <div class="hint" id="limitHint"></div>
+  <details class="tips">
+    <summary>إزاي تكتبي وصف يطلع صورة حلوة؟</summary>
+    <ul>
+      <li>قولي إيه اللي في الصورة بالظبط: مين/إيه، وفين، وبيعمل إيه.</li>
+      <li>حددي الألوان والإضاءة: "إضاءة ناعمة"، "ألوان زاهية"، "وقت الغروب".</li>
+      <li>حددي النمط من القايمة (واقعي/كرتون/رسم رقمي/لوجو) بدل ما تكتبيه.</li>
+      <li>كل ما الوصف يكون أطول وأوضح، الصورة تطلع أقرب ليه.</li>
+      <li>الموديل مش بيعرف يكتب نصوص جوه الصورة كويس، فمتعتمديش على كلام مكتوب في التصميم.</li>
+    </ul>
+  </details>
 
   <div class="result">
     <div id="spinner" class="spinner"><div class="ring"></div><p id="spinText">بنرسم الصورة… دي ممكن تاخد من 10 لـ 30 ثانية</p></div>
@@ -158,7 +178,7 @@ const PAGE = `<!doctype html>
   'use strict';
   var $ = function(id){ return document.getElementById(id); };
   var el = {
-    prompt: $('prompt'), steps: $('steps'), go: $('go'),
+    prompt: $('prompt'), steps: $('steps'), style: $('style'), go: $('go'),
     spinner: $('spinner'), stage: $('stage'), out: $('out'), dl: $('dl'),
     translated: $('translated'), err: $('err'), themeBtn: $('themeBtn'),
     grid: $('grid'), emptyHist: $('emptyHist'), clearAll: $('clearAll'),
@@ -310,7 +330,7 @@ const PAGE = `<!doctype html>
     fetch('/api/generate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt: prompt, steps: steps })
+      body: JSON.stringify({ prompt: prompt, steps: steps, style: el.style.value || '' })
     }).then(function(res){
       if (!res.ok) {
         return res.json().catch(function(){ return {}; }).then(function(j){
@@ -352,7 +372,7 @@ const PAGE = `<!doctype html>
   });
 
   /* ---------- boot ---------- */
-  el.limitHint.textContent = 'كل زائر ليه 10 صور في اليوم عشان الموقع يفضل مجاني للكل.';
+  el.limitHint.textContent = 'الموقع مجاني بالكامل. لو رصيد اليوم خلص هيطلب منك ترجعي الساعة 2 بالليل.';
   idbOpen(refreshHistory);
 })();
 </script>
@@ -361,23 +381,17 @@ const PAGE = `<!doctype html>
 
 /* ---------- rate limit (best effort, per isolate) ---------- */
 const RL = new Map();
-const HOUR = 60 * 60 * 1000;
-const DAY = 24 * HOUR;
+
+const MIN_GAP_MS = 10000; // فاصل بسيط ضد السبام، مش بيأثر على الاستخدام العادي
 
 function takeToken(ip) {
   const now = Date.now();
-  const rec = RL.get(ip) || { h: [], d: [] };
-  rec.h = rec.h.filter(t => now - t < HOUR);
-  rec.d = rec.d.filter(t => now - t < DAY);
-  if (rec.h.length >= 3) {
-    const mins = Math.max(1, Math.ceil((HOUR - (now - rec.h[0])) / 60000));
-    return { ok: false, retry: mins * 60, message: 'خلصت الصور المتاحة في الساعة دي. جرّبي تاني بعد ' + mins + ' دقيقة.' };
+  const last = RL.get(ip) || 0;
+  if (now - last < MIN_GAP_MS) {
+    const secs = Math.max(1, Math.ceil((MIN_GAP_MS - (now - last)) / 1000));
+    return { ok: false, retry: secs, message: 'استني ' + secs + ' ثانية وجرّبي تاني.' };
   }
-  if (rec.d.length >= 10) {
-    return { ok: false, retry: 3600, message: 'وصلتي للحد اليومي (10 صور). بيرجع بعد 24 ساعة.' };
-  }
-  rec.h.push(now); rec.d.push(now);
-  RL.set(ip, rec);
+  RL.set(ip, now);
   if (RL.size > 4000) RL.clear();
   return { ok: true };
 }
@@ -418,12 +432,12 @@ function textFrom(obj, depth) {
 }
 
 async function translateToEnglish(prompt, env) {
-  const ask = 'Translate to a short English image prompt. Reply with the English text only, one line.\n\n' + prompt;
+  const ask = 'Translate this text into English for an AI image generator. Keep EVERY detail exactly as written: same objects, same order, same colors, same numbers. Do not add anything and do not summarize or shorten. Output only the English text, one line.\n\n' + prompt;
   try {
     const res = await Promise.race([
       env.AI.run(TEXT_MODEL, {
         messages: [{ role: 'user', content: ask }],
-        max_completion_tokens: 120,
+        max_completion_tokens: 220,
         temperature: 0
       }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('TRANSLATE_TIMEOUT')), Number(env.TRANSLATE_TIMEOUT_MS) || 5000))
@@ -434,6 +448,14 @@ async function translateToEnglish(prompt, env) {
     return prompt; // الترجمة اتأخرت أو فشلت: نكمل بالوصف الأصلي ومتعطلش المستخدمة
   }
 }
+
+const STYLE_SUFFIX = {
+  photo: ', photorealistic, DSLR photo, natural lighting, high detail',
+  cartoon: ', cute cartoon style, bold outlines, bright flat colors',
+  digital: ', digital art, smooth shading, vivid colors, artstation style',
+  logo: ', minimal flat vector logo, clean shapes, plain white background, no text'
+};
+const QUALITY_SUFFIX = ', bright, well lit, soft lighting, vivid colors, highly detailed, sharp focus';
 
 function isQuotaError(e) {
   const s = String((e && (e.message || e)) || '');
@@ -486,6 +508,8 @@ async function handleGenerate(request, env) {
   let steps = parseInt(body.steps, 10);
   if (!Number.isFinite(steps) || steps < 1) steps = DEFAULT_STEPS;
   if (steps > MAX_STEPS) steps = MAX_STEPS;
+  const styleKey = typeof body.style === 'string' ? body.style : '';
+  const styleSuffix = STYLE_SUFFIX[styleKey] || '';
 
   const ip = request.headers.get('CF-Connecting-IP') || 'anon';
   const lim = takeToken(ip);
@@ -496,9 +520,12 @@ async function handleGenerate(request, env) {
     en = await translateToEnglish(prompt, env);
   }
 
+  let finalPrompt = en + styleSuffix + (steps >= 4 ? QUALITY_SUFFIX : '');
+  finalPrompt = finalPrompt.slice(0, 2048);
+
   let out;
   try {
-    out = await env.AI.run(IMAGE_MODEL, { prompt: en, steps: steps });
+    out = await env.AI.run(IMAGE_MODEL, { prompt: finalPrompt, steps: steps });
   } catch (e) {
     if (isQuotaError(e)) return json({ message: friendly(e) }, 503);
     return json({ message: friendly(e) }, 502);
